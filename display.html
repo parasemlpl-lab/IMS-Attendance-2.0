@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMS Attendance – Projector</title>
+<style>
+  :root { --ink:#14213d; --muted:#5b6678; --live:#1b7f4b; --reg:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:#fff; color:var(--ink); display:flex; flex-direction:column;
+         align-items:center; justify-content:center; font-family:"Segoe UI",Roboto,system-ui,sans-serif; text-align:center; padding:16px; }
+  #badge { font-size:1.4rem; font-weight:700; padding:6px 18px; border-radius:999px; color:#fff; background:var(--muted); }
+  #badge.live { background:var(--live); } #badge.register { background:var(--reg); }
+  #session { font-size:1.1rem; color:var(--muted); margin:10px 0 14px; min-height:1.4em; }
+  canvas { width:min(70vh, 90vw); height:min(70vh, 90vw); image-rendering:pixelated; }
+  #bar { width:min(70vh, 90vw); height:6px; background:#e6e9ef; border-radius:3px; margin-top:12px; overflow:hidden; }
+  #fill { height:100%; width:100%; background:var(--ink); transform-origin:left; }
+  #count { font-size:1.6rem; font-weight:600; margin-top:14px; }
+  #note { color:var(--muted); margin-top:6px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+  <div id="badge">Attendance closed</div>
+  <div id="session"></div>
+  <canvas id="qr" width="400" height="400" hidden></canvas>
+  <div id="bar" hidden><div id="fill"></div></div>
+  <div id="count"></div>
+  <div id="note"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbwMV49mZBpIuo7KhUOCJGR1J5sMWTStruX0M2n5fmiow3UfGb_TMe1GqlcNx3GXRfZ9/exec';   // same Apps Script /exec URL
+
+let key = sessionStorage.getItem('ims_admin') || prompt('Admin key');
+if (key) sessionStorage.setItem('ims_admin', key);
+
+const $ = id => document.getElementById(id);
+let lastToken = '';
+
+function drawQR(text) {
+  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  const n = q.getModuleCount(), c = $('qr'), g = c.getContext('2d'), quiet = 4;
+  const cell = Math.floor(c.width / (n + quiet * 2));
+  const off = Math.floor((c.width - cell * n) / 2);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#000';
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) g.fillRect(off + k * cell, off + r * cell, cell, cell);
+}
+
+async function tick() {
+  let wait = 3000;
+  try {
+    const r = await fetch(API + '?action=token&key=' + encodeURIComponent(key));
+    const d = await r.json();
+    if (!d.ok) {
+      $('badge').textContent = d.error || 'Error'; $('badge').className = '';
+      $('qr').hidden = $('bar').hidden = true;
+    } else if (d.mode === 'closed') {
+      $('badge').textContent = 'Attendance closed'; $('badge').className = '';
+      $('session').textContent = ''; $('count').textContent = ''; $('note').textContent = '';
+      $('qr').hidden = $('bar').hidden = true;
+    } else {
+      $('badge').textContent = d.mode === 'register' ? 'Registration + attendance' : 'Attendance open';
+      $('badge').className = d.mode;
+      $('session').textContent = d.session;
+      $('count').textContent = d.count + ' marked present';
+      $('note').textContent = d.mode === 'register' ? 'New phones can link their IMS PIN now.' : '';
+      if (d.token !== lastToken) { drawQR(d.token); lastToken = d.token; }
+      $('qr').hidden = $('bar').hidden = false;
+      const f = $('fill'); f.style.transition = 'none'; f.style.transform = 'scaleX(' + (d.msLeft / 15000) + ')';
+      void f.offsetWidth; f.style.transition = 'transform ' + d.msLeft + 'ms linear'; f.style.transform = 'scaleX(0)';
+      wait = d.msLeft + 150;
+    }
+  } catch (e) {
+    $('note').textContent = 'Connection problem. Retrying…';
+  }
+  setTimeout(tick, wait);
+}
+if (key) tick();
+</script>
+</body>
+</html>

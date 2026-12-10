@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IMS Attendance</title>
+<style>
+  :root { --ink:#14213d; --muted:#5b6678; --line:#d9dee7; --bg:#f6f7fa; --ok:#1b7f4b; --bad:#b3261e; --accent:#14213d; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--ink);
+         font-family:"Segoe UI",Roboto,system-ui,sans-serif; display:flex; justify-content:center; }
+  main { width:100%; max-width:420px; padding:24px 20px 40px; }
+  h1 { font-size:1.35rem; margin:8px 0 4px; }
+  p { color:var(--muted); line-height:1.5; margin:6px 0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; }
+  label { display:block; font-weight:600; margin-bottom:8px; }
+  input { width:100%; font-size:1.2rem; padding:12px; border:1px solid var(--line); border-radius:8px; letter-spacing:.08em; }
+  input:focus-visible, button:focus-visible { outline:3px solid #7aa2f7; outline-offset:2px; }
+  button { width:100%; margin-top:14px; font-size:1rem; font-weight:600; padding:13px; border:0; border-radius:8px;
+           background:var(--accent); color:#fff; cursor:pointer; }
+  #reader { width:100%; border-radius:12px; overflow:hidden; background:#000; min-height:260px; }
+  .result { text-align:center; padding:28px 18px; }
+  .result .mark { font-size:3rem; line-height:1; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>IMS attendance</h1>
+
+  <section id="pinView" class="card" hidden>
+    <p>First time on this phone? Enter your IMS PIN once. It links to this phone, so you won't be asked again.</p>
+    <label for="pin">IMS PIN</label>
+    <input id="pin" inputmode="numeric" autocomplete="off" placeholder="10-digit PIN">
+    <button id="pinGo">Open camera</button>
+    <p id="pinMsg" class="bad" role="alert"></p>
+  </section>
+
+  <section id="scanView" hidden>
+    <p>Point the camera at the QR code on the screen in the room.</p>
+    <div id="reader"></div>
+    <p id="scanMsg" role="status"></p>
+  </section>
+
+  <section id="resultView" class="card result" hidden>
+    <div id="mark" class="mark"></div>
+    <h1 id="resTitle"></h1>
+    <p id="resText"></p>
+    <button id="again" hidden>Scan again</button>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbwMV49mZBpIuo7KhUOCJGR1J5sMWTStruX0M2n5fmiow3UfGb_TMe1GqlcNx3GXRfZ9/exec';   // the Apps Script /exec URL
+
+const $ = id => document.getElementById(id);
+const show = v => ['pinView','scanView','resultView'].forEach(x => $(x).hidden = (x !== v));
+
+// This phone's ID, created once and kept in the browser
+let device = localStorage.getItem('ims_device');
+if (!device) {
+  device = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+  localStorage.setItem('ims_device', device);
+}
+let pin = '';
+let scanner = null;
+let busy = false;
+
+function begin() {
+  if (localStorage.getItem('ims_linked') === '1' || pin) startScan();
+  else show('pinView');
+}
+
+$('pinGo').onclick = () => {
+  const v = $('pin').value.replace(/\s+/g, '');
+  if (v.length < 6) { $('pinMsg').textContent = 'Enter your full IMS PIN.'; return; }
+  pin = v; $('pinMsg').textContent = ''; startScan();
+};
+$('again').onclick = () => { busy = false; begin(); };
+
+async function startScan() {
+  show('scanView');
+  $('scanMsg').textContent = '';
+  busy = false;
+  try {
+    scanner = new Html5Qrcode('reader');           // camera only: no photo upload option
+    await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 240, height: 240 } }, onScan, () => {});
+  } catch (e) {
+    $('scanMsg').textContent = 'Camera is blocked. Allow camera access in your browser settings, then reload.';
+    $('scanMsg').className = 'bad';
+  }
+}
+
+async function stopScan() {
+  try { if (scanner) { await scanner.stop(); scanner.clear(); } } catch (e) {}
+  scanner = null;
+}
+
+async function onScan(text) {
+  if (busy) return;
+  busy = true;
+  $('scanMsg').textContent = 'Checking…';
+  await stopScan();
+  try {
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ device, pin, token: text }) });
+    const d = await r.json();
+    if (d.ok) {
+      localStorage.setItem('ims_linked', '1');
+      result(true, d.already ? 'Already marked' : 'You are present', d.name || '', false);
+    } else if (d.needPin) {
+      localStorage.removeItem('ims_linked'); pin = ''; busy = false; show('pinView');
+      $('pinMsg').textContent = d.error;
+    } else {
+      result(false, 'Not marked', d.error || 'Something went wrong.', true);
+    }
+  } catch (e) {
+    result(false, 'No connection', 'Check your internet and scan again.', true);
+  }
+}
+
+function result(ok, title, text, canRetry) {
+  show('resultView');
+  $('mark').textContent = ok ? '✓' : '✕';
+  $('mark').className = 'mark ' + (ok ? 'ok' : 'bad');
+  $('resTitle').textContent = title;
+  $('resText').textContent = text;
+  $('again').hidden = !canRetry;
+}
+
+begin();
+</script>
+</body>
+</html>
